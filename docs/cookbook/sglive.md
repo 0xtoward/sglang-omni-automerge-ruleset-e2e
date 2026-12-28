@@ -1,1 +1,1 @@
-# Ruleset v2 stale SHA1 1798444666
+# Ruleset v2 stale SHA2 1798444879
