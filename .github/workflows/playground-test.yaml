@@ -4,11 +4,11 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
     paths:
       - "examples/sglive/**"
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   playback-test:
-    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - name: Playback ok
