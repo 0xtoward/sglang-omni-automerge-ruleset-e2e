@@ -1,13 +1,12 @@
 name: Lint
 on:
-  push:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - name: Lint ok
-        run: echo "sandbox lint passed"
+      - run: echo "sandbox lint passed"

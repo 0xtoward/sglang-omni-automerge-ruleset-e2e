@@ -1,15 +1,13 @@
 name: Playground Test
 on:
-  push:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
-    paths:
-      - "examples/sglive/**"
+    paths: ["examples/sglive/**"]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   playback-test:
     runs-on: ubuntu-latest
     steps:
-      - name: Playback ok
-        run: echo "sandbox playback-test passed"
+      - run: echo "sandbox playback-test passed"
