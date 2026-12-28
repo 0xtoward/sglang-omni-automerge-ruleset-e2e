@@ -1,17 +1,16 @@
 name: Mac CI
 run-name: >-
-  ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+  ${{ github.event_name == 'pull_request'
       && format('Mac CI (PR #{0} @ {1})', github.event.pull_request.number, github.event.pull_request.head.sha)
       || format('Mac CI ({0})', github.ref_name) }}
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, labeled, synchronize, reopened, ready_for_review]
     paths:
       - "sglang_omni_mlx/**"
       - "Voxt/**"
 permissions:
   contents: read
-  pull-requests: read
 jobs:
   preflight:
     name: mac-ci-gate
