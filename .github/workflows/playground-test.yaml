@@ -1,10 +1,10 @@
 name: Playground Test
 on:
+  push:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
     paths:
       - "examples/sglive/**"
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
