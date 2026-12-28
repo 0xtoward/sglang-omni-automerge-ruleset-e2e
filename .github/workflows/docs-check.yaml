@@ -2,8 +2,10 @@ name: Docs Check
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
-    paths:
-      - "docs/**"
+    paths-ignore:
+      - "sglang_omni_mlx/**"
+      - "Voxt/**"
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

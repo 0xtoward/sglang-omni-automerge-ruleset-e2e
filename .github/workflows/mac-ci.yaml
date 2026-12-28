@@ -1,0 +1,40 @@
+name: Mac CI
+run-name: >-
+  ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+      && format('Mac CI (PR #{0} @ {1})', github.event.pull_request.number, github.event.pull_request.head.sha)
+      || format('Mac CI ({0})', github.ref_name) }}
+on:
+  pull_request_target:
+    types: [opened, labeled, synchronize, reopened, ready_for_review]
+    paths:
+      - "sglang_omni_mlx/**"
+      - "Voxt/**"
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  preflight:
+    name: mac-ci-gate
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    outputs:
+      run_mac: ${{ contains(github.event.pull_request.labels.*.name, 'run-mac-ci') }}
+    steps:
+      - run: echo "sandbox mac-ci-gate passed"
+  voxtnew-swift:
+    name: Voxt helper tests
+    needs: [preflight]
+    if: needs.preflight.result == 'success' && needs.preflight.outputs.run_mac == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "sandbox Voxt helper tests passed"
+  voxt-ios-core-ai:
+    name: VoxtKit tests with Core AI
+    needs: [preflight]
+    if: needs.preflight.result == 'success' && needs.preflight.outputs.run_mac == 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - run: |
+          echo "Simulated experimental Core AI failure (continue-on-error: true)"
+          exit 1

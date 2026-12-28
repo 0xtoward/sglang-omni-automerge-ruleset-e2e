@@ -1,0 +1,12 @@
+name: PR description
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, edited, synchronize]
+permissions:
+  contents: read
+jobs:
+  description:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "sandbox PR description passed"

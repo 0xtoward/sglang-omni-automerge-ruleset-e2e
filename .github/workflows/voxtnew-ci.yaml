@@ -1,0 +1,23 @@
+name: Voxt CI
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, labeled]
+    paths:
+      - "Voxt/**"
+      - "docs/get_started/voxt.md"
+      - "docs/get_started/voxt-tutorials/**"
+permissions:
+  contents: read
+jobs:
+  go:
+    if: >-
+      !github.event.pull_request.draft &&
+      contains(github.event.pull_request.labels.*.name, 'run-mac-ci') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'run-mac-ci')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [rest, 0, 1, 2, 3]
+    steps:
+      - run: echo "sandbox voxt go shard ${{ matrix.shard }} passed"

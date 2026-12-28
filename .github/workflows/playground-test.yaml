@@ -2,12 +2,17 @@ name: Playground Test
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
-    paths: ["examples/sglive/**"]
+    paths:
+      - "**"
+      - "!sglang_omni_mlx/**"
+      - "!Voxt/**"
+      - "Voxt/internal/sglive/testdata/**"
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   playback-test:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - run: echo "sandbox playback-test passed"
