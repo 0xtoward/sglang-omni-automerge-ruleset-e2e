@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -21,11 +22,28 @@ ALLOWED_PATH_PREFIXES = (
     "examples/sglive/",
     "sglang_omni_mlx/",
     "docs/get_started/voxt-tutorials/",
+    "docs/developer_reference/mlx/",
 )
 ALLOWED_EXACT_PATHS = frozenset(
     {
         "docs/get_started/voxt.md",
         "docs/cookbook/sglive.md",
+        "docs/developer_reference/mlx.md",
+    }
+)
+DISALLOWED_PATH_PREFIXES = (
+    # note (0xtoward): gateway stays manual until playground-test.yaml installs
+    # Chromium and runs test_confirm_guards.py and test_release_on_stop.py.
+    "examples/sglive/gateway/",
+    # note (0xtoward): release and packaging scripts execute under voxt-release
+    # signing secrets after merge, so they require manual review and merge.
+    "Voxt/scripts/release",
+    "Voxt/scripts/build-",
+    "Voxt/scripts/sglive/",
+)
+DISALLOWED_EXACT_PATHS = frozenset(
+    {
+        "Voxt/scripts/mac-update-feed-e2e.sh",
     }
 )
 PLAYGROUND_TRIGGER_PREFIXES = (
@@ -37,10 +55,7 @@ PLAYGROUND_TRIGGER_EXACT_PATHS = frozenset(
         "Voxt/scripts/sglive/requirements.in",
     }
 )
-MAC_CODE_PREFIXES = (
-    "Voxt/",
-    "sglang_omni_mlx/",
-)
+PR_DESCRIPTION_CHECK = "description"
 VOXT_GO_SHARD_CHECKS = (
     "go (rest)",
     "go (0)",
@@ -56,18 +71,21 @@ MAC_NATIVE_RUNTIME_CHECK = "native runtime (build + protocol)"
 MAC_VOXT_HELPER_CHECK = "Voxt helper tests"
 MAC_METAL_GATE_CHECK = "mac-metal-ci-gate"
 MAC_METAL_SUITE_CHECK = "native MLX Metal (API + golden)"
-MAC_CI_CHECK_NAMES = frozenset(
-    {
-        MAC_NATIVE_RUNTIME_CHECK,
-        MAC_VOXT_HELPER_CHECK,
-        "VoxtKit tests with Core AI",
-    }
-)
 APPROVER_REPO_PERMISSIONS = frozenset({"write", "maintain", "admin"})
 BLOCKING_LABELS = frozenset({"do-not-merge", "hold", "wip"})
 RUN_MAC_CI_LABEL = "run-mac-ci"
 RUN_MAC_METAL_CI_LABEL = "run-mac-metal-ci"
-SELF_CHECK_NAME = "sglive-voxt-auto-merge"
+IGNORED_CHECK_NAMES = frozenset(
+    {
+        "sglive-voxt-auto-merge",
+        "sglive-voxt-auto-merge-review-relay",
+    }
+)
+SKIPPED_CHECK_CONCLUSIONS = frozenset({"skipped", "neutral"})
+PULL_REQUEST_RUN_TITLE_PATTERN = re.compile(
+    r"\(PR #(?P<pull_number>\d+) @ (?P<head_sha>[0-9a-f]{40})\)$",
+    re.IGNORECASE,
+)
 MAX_LISTABLE_PULL_FILES = 3000
 TARGET_BASE_BRANCH = "main"
 REQUEST_TIMEOUT_SECONDS = 30
@@ -98,6 +116,7 @@ class PullRequestReview:
     author_login: str
     state: str
     submitted_at: str
+    commit_id: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -186,6 +205,10 @@ def is_allowed_scope_path(path: str) -> bool:
     """Return whether one repository-relative path is inside SGLive/Voxt/MLX scope."""
     if not is_safe_relative_path(path):
         return False
+    elif path in DISALLOWED_EXACT_PATHS or any(
+        path.startswith(prefix) for prefix in DISALLOWED_PATH_PREFIXES
+    ):
+        return False
     elif path in ALLOWED_EXACT_PATHS:
         return True
     else:
@@ -212,13 +235,14 @@ def find_out_of_scope_paths(changed_files: Sequence[ChangedFile]) -> tuple[str, 
 def evaluate_reviews(
     reviews: Sequence[PullRequestReview],
     pull_author_login: str,
+    head_sha: str,
     permission_lookup: PermissionLookup,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return sorted maintainer approvers and active change-requesters."""
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Return sorted head approvers, active change-requesters, and stale approvers."""
     ordered_reviews = sorted(
         reviews, key=lambda review: (review.submitted_at, review.review_id)
     )
-    latest_state_by_reviewer: dict[str, tuple[str, str]] = {}
+    latest_state_by_reviewer: dict[str, tuple[str, str, str]] = {}
     author_lower = pull_author_login.lower()
     for review in ordered_reviews:
         reviewer_lower = review.author_login.lower()
@@ -231,13 +255,19 @@ def evaluate_reviews(
             latest_state_by_reviewer[reviewer_lower] = (
                 review.author_login,
                 upper_state,
+                review.commit_id,
             )
         else:
             pass
 
     approvers: list[str] = []
     change_requesters: list[str] = []
-    for original_login, final_state in latest_state_by_reviewer.values():
+    stale_approvers: list[str] = []
+    for (
+        original_login,
+        final_state,
+        review_commit_id,
+    ) in latest_state_by_reviewer.values():
         if final_state == "DISMISSED":
             continue
         else:
@@ -245,12 +275,35 @@ def evaluate_reviews(
         if permission not in APPROVER_REPO_PERMISSIONS:
             continue
         elif final_state == "APPROVED":
-            approvers.append(original_login)
+            # note (0xtoward): protect-main does not dismiss stale reviews on push,
+            # so only approvals matching the current head SHA unlock auto-merge.
+            if head_sha and review_commit_id == head_sha:
+                approvers.append(original_login)
+            else:
+                stale_approvers.append(original_login)
         elif final_state == "CHANGES_REQUESTED":
             change_requesters.append(original_login)
         else:
             pass
-    return tuple(sorted(approvers)), tuple(sorted(change_requesters))
+    return (
+        tuple(sorted(approvers)),
+        tuple(sorted(change_requesters)),
+        tuple(sorted(stale_approvers)),
+    )
+
+
+def is_voxt_or_mlx_path(path: str) -> bool:
+    """Return whether one path falls under Voxt or sglang_omni_mlx."""
+    return path.startswith("Voxt/") or path.startswith("sglang_omni_mlx/")
+
+
+def is_voxt_go_trigger_path(path: str) -> bool:
+    """Return whether one path matches voxtnew-ci.yaml pull request path filters."""
+    return (
+        path.startswith("Voxt/")
+        or path == "docs/get_started/voxt.md"
+        or path.startswith("docs/get_started/voxt-tutorials/")
+    )
 
 
 def required_check_names_for_pull(
@@ -266,8 +319,9 @@ def required_check_names_for_pull(
         else:
             pass
 
-    required: list[str] = ["lint"]
-    touches_playground = any(
+    required: list[str] = ["lint", PR_DESCRIPTION_CHECK]
+    touches_non_mac_tree = any(not is_voxt_or_mlx_path(path) for path in all_paths)
+    touches_playground = touches_non_mac_tree or any(
         path in PLAYGROUND_TRIGGER_EXACT_PATHS
         or any(path.startswith(prefix) for prefix in PLAYGROUND_TRIGGER_PREFIXES)
         for path in all_paths
@@ -277,18 +331,14 @@ def required_check_names_for_pull(
     else:
         pass
 
-    touches_docs = any(path.startswith("docs/") for path in all_paths)
-    if touches_docs:
+    if touches_non_mac_tree:
         required.extend(DOCS_CHECK_NAMES)
     else:
         pass
 
-    touches_mac_code = any(
-        not path.endswith(".md")
-        and any(path.startswith(prefix) for prefix in MAC_CODE_PREFIXES)
-        for path in all_paths
-    )
-    if touches_mac_code:
+    touches_voxt_any = any(path.startswith("Voxt/") for path in all_paths)
+    touches_mlx_any = any(path.startswith("sglang_omni_mlx/") for path in all_paths)
+    if touches_voxt_any or touches_mlx_any:
         required.append("mac-ci-gate")
     else:
         pass
@@ -296,8 +346,15 @@ def required_check_names_for_pull(
     touches_voxt_code = any(
         path.startswith("Voxt/") and not path.endswith(".md") for path in all_paths
     )
-    if touches_voxt_code and RUN_MAC_CI_LABEL in labels:
+    touches_voxt_go_trigger = any(is_voxt_go_trigger_path(path) for path in all_paths)
+    # note (0xtoward): require Voxt Go shards and helper tests directly from changed
+    # code paths so run-lint-only or run-mac-metal-ci alone cannot bypass them.
+    if touches_voxt_code or (touches_voxt_go_trigger and RUN_MAC_CI_LABEL in labels):
         required.extend(VOXT_GO_SHARD_CHECKS)
+    else:
+        pass
+    if touches_voxt_code:
+        required.append(MAC_VOXT_HELPER_CHECK)
     else:
         pass
 
@@ -305,7 +362,7 @@ def required_check_names_for_pull(
         path.startswith("sglang_omni_mlx/") and not path.endswith(".md")
         for path in all_paths
     )
-    if touches_mlx_code and RUN_MAC_CI_LABEL in labels:
+    if touches_mlx_code:
         required.append(MAC_NATIVE_RUNTIME_CHECK)
     else:
         pass
@@ -316,20 +373,33 @@ def required_check_names_for_pull(
     return tuple(required)
 
 
+def is_skipped_check_run(check_run: CheckRunSummary) -> bool:
+    """Return whether a completed check run was skipped or neutral."""
+    return (
+        check_run.status == "completed"
+        and check_run.conclusion in SKIPPED_CHECK_CONCLUSIONS
+    )
+
+
 def latest_check_runs_by_name(
     check_runs: Sequence[CheckRunSummary],
 ) -> dict[str, CheckRunSummary]:
-    """Deduplicate check runs by name, keeping the latest check_run_id."""
+    """Deduplicate check runs by name without letting skipped label runs hide real runs."""
+    ordered_runs = sorted(check_runs, key=lambda run: run.check_run_id)
     latest: dict[str, CheckRunSummary] = {}
-    for check_run in check_runs:
-        if check_run.name == SELF_CHECK_NAME:
+    for check_run in ordered_runs:
+        if check_run.name in IGNORED_CHECK_NAMES:
             continue
         else:
             existing = latest.get(check_run.name)
-        if existing is None or check_run.check_run_id > existing.check_run_id:
+        if existing is None:
             latest[check_run.name] = check_run
+        elif is_skipped_check_run(check_run) and not is_skipped_check_run(existing):
+            # note (0xtoward): voxtnew-ci creates skipped matrix runs on later unrelated
+            # label events; keep the earlier non-skipped outcome for the same head SHA.
+            continue
         else:
-            pass
+            latest[check_run.name] = check_run
     return latest
 
 
@@ -355,38 +425,6 @@ def evaluate_checks(
             failed.append(f"{check_name}={check_run.conclusion}")
         else:
             pass
-
-    touches_voxt_code = any(
-        (
-            changed_file.filename.startswith("Voxt/")
-            and not changed_file.filename.endswith(".md")
-        )
-        or (
-            changed_file.previous_filename is not None
-            and changed_file.previous_filename.startswith("Voxt/")
-            and not changed_file.previous_filename.endswith(".md")
-        )
-        for changed_file in changed_files
-    )
-    if RUN_MAC_CI_LABEL in labels:
-        for mac_check_name in sorted(MAC_CI_CHECK_NAMES):
-            if mac_check_name in required_names:
-                continue
-            else:
-                check_run = latest.get(mac_check_name)
-            if check_run is None:
-                if mac_check_name == MAC_VOXT_HELPER_CHECK and touches_voxt_code:
-                    missing.append(mac_check_name)
-                else:
-                    continue
-            elif check_run.status != "completed":
-                pending.append(mac_check_name)
-            elif check_run.conclusion not in {"success", "skipped"}:
-                failed.append(f"{mac_check_name}={check_run.conclusion}")
-            else:
-                pass
-    else:
-        pass
     return tuple(missing), tuple(pending), tuple(failed)
 
 
@@ -396,8 +434,6 @@ def evaluate_pull_request(
     reviews: Sequence[PullRequestReview],
     check_runs: Sequence[CheckRunSummary],
     permission_lookup: PermissionLookup,
-    *,
-    required_label: str = "",
 ) -> AutoMergeDecision:
     """Evaluate all safety gates before permitting an automatic squash merge."""
     if pull_request.state != "open":
@@ -433,13 +469,6 @@ def evaluate_pull_request(
         return AutoMergeDecision(
             status="blocked",
             reason=f"Blocking labels present: {', '.join(blocking_present)}.",
-            pull_number=pull_request.pull_number,
-            head_sha=pull_request.head_sha,
-        )
-    elif required_label and required_label.lower() not in lower_labels:
-        return AutoMergeDecision(
-            status="skipped",
-            reason=f"Opt-in label {required_label!r} is not set on PR #{pull_request.pull_number}.",
             pull_number=pull_request.pull_number,
             head_sha=pull_request.head_sha,
         )
@@ -493,8 +522,11 @@ def evaluate_pull_request(
     else:
         pass
 
-    approvers, change_requesters = evaluate_reviews(
-        reviews, pull_request.author_login, permission_lookup
+    approvers, change_requesters, stale_approvers = evaluate_reviews(
+        reviews,
+        pull_request.author_login,
+        pull_request.head_sha,
+        permission_lookup,
     )
     if change_requesters:
         return AutoMergeDecision(
@@ -505,9 +537,18 @@ def evaluate_pull_request(
             approvers=approvers,
         )
     elif not approvers:
+        if stale_approvers:
+            waiting_reason = (
+                f"Approval from {', '.join(stale_approvers)} is for an older commit; "
+                f"waiting for approval on current head {pull_request.head_sha[:8]}."
+            )
+        else:
+            waiting_reason = (
+                "No approving review from a non-author maintainer for current head yet."
+            )
         return AutoMergeDecision(
             status="waiting",
-            reason="No approving review from a non-author maintainer yet.",
+            reason=waiting_reason,
             pull_number=pull_request.pull_number,
             head_sha=pull_request.head_sha,
         )
@@ -558,6 +599,18 @@ def evaluate_pull_request(
         )
 
 
+def parse_pull_number_from_run_title(display_title: object) -> int | None:
+    """Extract a pull request number from '(PR #<n> @ <40-hex-sha>)' run titles."""
+    if not isinstance(display_title, str):
+        return None
+    else:
+        match = PULL_REQUEST_RUN_TITLE_PATTERN.search(display_title.strip())
+    if match is None:
+        return None
+    else:
+        return int(match.group("pull_number"))
+
+
 def resolve_candidate_pull_numbers(
     event_name: str,
     event_payload: Mapping[str, object],
@@ -568,18 +621,6 @@ def resolve_candidate_pull_numbers(
     """Determine which open pull request numbers to evaluate for the current trigger."""
     if explicit_pull_number is not None:
         return [explicit_pull_number]
-    elif event_name == "pull_request_review":
-        review = event_payload.get("review")
-        pull_request = event_payload.get("pull_request")
-        if not isinstance(review, Mapping) or not isinstance(pull_request, Mapping):
-            return []
-        else:
-            review_state = str(review.get("state", "")).lower()
-            pull_number = pull_request.get("number")
-        if review_state == "approved" and isinstance(pull_number, int):
-            return [pull_number]
-        else:
-            return []
     elif event_name == "workflow_run":
         workflow_run = event_payload.get("workflow_run")
         if not isinstance(workflow_run, Mapping):
@@ -603,16 +644,26 @@ def resolve_candidate_pull_numbers(
         if pull_numbers:
             return sorted(set(pull_numbers))
         else:
-            # note (0xtoward): GitHub leaves workflow_run.pull_requests empty for fork PRs, so fall back to exact head_sha matching on open main-targeting PRs.
-            head_sha = workflow_run.get("head_sha")
-            if isinstance(head_sha, str) and len(head_sha) == 40:
-                return sorted(
-                    set(
-                        client.find_open_pulls_by_head_sha(head_sha, TARGET_BASE_BRANCH)
-                    )
-                )
-            else:
-                return []
+            pass
+        # note (0xtoward): pull_request_target workflows (Mac CI, Mac Metal CI) and
+        # the review relay embed (PR #<n> @ <sha>) in display_title because
+        # workflow_run.pull_requests is empty for forks and head_sha is main.
+        titled_pull = parse_pull_number_from_run_title(
+            workflow_run.get("display_title")
+        )
+        if titled_pull is not None:
+            return [titled_pull]
+        else:
+            pass
+        # note (0xtoward): GitHub leaves workflow_run.pull_requests empty for fork
+        # pull_request runs, so fall back to exact head_sha matching on open main PRs.
+        head_sha = workflow_run.get("head_sha")
+        if isinstance(head_sha, str) and len(head_sha) == 40:
+            return sorted(
+                set(client.find_open_pulls_by_head_sha(head_sha, TARGET_BASE_BRANCH))
+            )
+        else:
+            return []
     else:
         return []
 
@@ -621,7 +672,6 @@ def process_pull_request(
     pull_number: int,
     client: GitHubApiClient,
     *,
-    required_label: str = "",
     dry_run: bool = False,
 ) -> AutoMergeDecision:
     """Fetch live pull request state, evaluate all gates, and squash-merge if ready."""
@@ -633,7 +683,6 @@ def process_pull_request(
             [],
             [],
             client.get_collaborator_permission,
-            required_label=required_label,
         )
     else:
         changed_files = client.list_pull_files(pull_number)
@@ -646,7 +695,6 @@ def process_pull_request(
         reviews,
         check_runs,
         client.get_collaborator_permission,
-        required_label=required_label,
     )
     if decision.status != "ready":
         return decision
@@ -818,6 +866,7 @@ class HttpGitHubApiClient:
             user = entry.get("user")
             state = entry.get("state")
             submitted_at = entry.get("submitted_at")
+            commit_id = entry.get("commit_id")
             if (
                 isinstance(review_id, int)
                 and isinstance(user, Mapping)
@@ -830,6 +879,7 @@ class HttpGitHubApiClient:
                         author_login=str(user["login"]),
                         state=state,
                         submitted_at=str(submitted_at or ""),
+                        commit_id=str(commit_id) if isinstance(commit_id, str) else "",
                     )
                 )
             else:
@@ -983,11 +1033,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Explicit PR number to evaluate (used for workflow_dispatch or local dry-runs).",
     )
     parser.add_argument(
-        "--required-label",
-        default=os.environ.get("AUTO_MERGE_REQUIRED_LABEL", "").strip(),
-        help="Optional opt-in PR label required before auto-merging.",
-    )
-    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Evaluate all gates without calling the GitHub merge API.",
@@ -1025,7 +1070,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         decision = process_pull_request(
             pull_number,
             client,
-            required_label=arguments.required_label,
             dry_run=arguments.dry_run,
         )
         decisions.append(decision)

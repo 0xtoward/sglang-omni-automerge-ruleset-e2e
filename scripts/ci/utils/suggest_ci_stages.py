@@ -55,7 +55,7 @@ WORKFLOWS_POLICY_HINT = (
 )
 SGLIVE_VOXT_AUTO_MERGE_HINT = (
     "This pull request touches only SGLive / Voxt / MLX paths and will auto-merge "
-    "once approved and required checks pass (add the `do-not-merge` label to opt out)."
+    "once approved and required checks pass (add the `do-not-merge` or `hold` label to opt out)."
 )
 MLX_PATH_PREFIX = "sglang_omni_mlx/"
 VOXT_PATH_PREFIX = "Voxt/"
