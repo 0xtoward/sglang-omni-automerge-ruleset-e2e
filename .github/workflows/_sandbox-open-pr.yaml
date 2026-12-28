@@ -1,0 +1,34 @@
+name: Sandbox Open Draft PR
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        required: true
+        type: string
+      title:
+        required: true
+        type: string
+      label:
+        required: false
+        default: ""
+        type: string
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+jobs:
+  open-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create draft PR as github-actions[bot]
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ inputs.branch }}
+          TITLE: ${{ inputs.title }}
+          LABEL: ${{ inputs.label }}
+        run: |
+          url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" --title "$TITLE" --body "Automated sandbox E2E test PR" --draft)"
+          echo "Created PR: $url"
+          if [ -n "$LABEL" ]; then
+            gh pr edit "$url" --repo "$GITHUB_REPOSITORY" --add-label "$LABEL"
+          fi

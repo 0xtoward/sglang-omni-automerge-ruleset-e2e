@@ -1,0 +1,19 @@
+name: Docs Check
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - "docs/**"
+permissions:
+  contents: read
+jobs:
+  build-docs:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "sandbox build-docs passed"
+  doc-style-test:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "sandbox doc-style-test passed"

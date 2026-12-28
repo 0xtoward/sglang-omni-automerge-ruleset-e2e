@@ -1,0 +1,16 @@
+name: Lint
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  lint:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delay for case-2 workflow_run race test
+        if: startsWith(github.head_ref, 'sandbox-case-2-')
+        run: sleep 40
+      - name: Lint ok
+        run: echo "sandbox lint passed"

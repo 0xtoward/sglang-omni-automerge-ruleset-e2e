@@ -1,0 +1,81 @@
+name: SGLive & Voxt Auto-Merge
+
+on:
+  pull_request_review:
+    types: [submitted]
+  workflow_run:
+    workflows:
+      - Lint
+      - Voxt CI
+      - Mac CI
+      - Mac Metal CI
+      - Playground Test
+      - Docs Check
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pull_number:
+        description: "Pull request number to evaluate for scoped auto-merge."
+        required: true
+        type: string
+      dry_run:
+        description: "Evaluate gates without merging."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+
+concurrency:
+  group: >-
+    sglive-voxt-auto-merge-${{
+      github.event.inputs.pull_number ||
+      github.event.pull_request.number ||
+      github.event.workflow_run.head_sha ||
+      github.run_id
+    }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    name: sglive-voxt-auto-merge
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request_review' &&
+       github.event.review.state == 'approved' &&
+       github.event.pull_request.base.ref == 'main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # SECURITY: Always execute only the trusted default-branch gate script.
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Evaluate scoped auto-merge gate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUTO_MERGE_REQUIRED_LABEL: ${{ vars.SGLIVE_VOXT_AUTO_MERGE_LABEL }}
+          INPUT_PULL_NUMBER: ${{ github.event.inputs.pull_number }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          args=()
+          if [ -n "${INPUT_PULL_NUMBER}" ]; then
+            args+=(--pull-number "${INPUT_PULL_NUMBER}")
+          fi
+          if [ "${INPUT_DRY_RUN}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 .github/scripts/sglive_voxt_auto_merge.py "${args[@]}"
